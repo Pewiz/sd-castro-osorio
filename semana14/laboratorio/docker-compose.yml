@@ -1,0 +1,165 @@
+# Semana 14, pub/sub con topic exchange y un flujo con medición de jitter.
+# name fija el prefijo de las réplicas (semana14-monitor-1, semana14-procesador-2).
+#
+# Lo de las semanas 12 y 13, sin cambios
+#   nombres, servidor, cliente   Pyro5 (semana 12)
+#   rabbitmq                     broker, consola web en localhost:15672 (guest / guest)
+#   procesador, worker           colas punto a punto (semana 13)
+#   publicador, master, graficar de un solo uso, se ejecutan con run --rm
+# Lo nuevo, todo habla AMQP con el broker por TCP 5672 dentro de sd_net
+#   evento       publica eventos del dominio en el exchange topic 'eventos'
+#   suscriptor   una cola propia enlazada a 'eventos', temporal o durable (COLA)
+#   sensor       flujo de lecturas a HZ por segundo en el exchange 'telemetria'
+#   monitor      mide latencia, jitter y pérdidas, escribe mediciones/flujo.csv
+name: semana14
+
+services:
+  nombres:
+    build: .
+    container_name: sd_nombres
+    command: python -m Pyro5.nameserver -n nombres -p 9090 -x
+    networks: [sd_net]
+
+  servidor:
+    build: .
+    container_name: sd_servidor
+    command: python servidor_pyro.py
+    environment:
+      SERVIDOR_HOST: servidor
+      SERVIDOR_PUERTO: "9100"
+      NOMBRES_HOST: nombres
+      NOMBRES_PUERTO: "9090"
+      EQUIPO: ${EQUIPO:-referencia}
+      MODO: ${MODO:-single}
+      POR_VALOR: ${POR_VALOR:-0}
+      REREGISTRO: ${REREGISTRO:-0}
+    depends_on: [nombres]
+    networks: [sd_net]
+
+  cliente:
+    build: .
+    container_name: sd_cliente
+    command: sleep infinity
+    environment:
+      NOMBRES_HOST: nombres
+      NOMBRES_PUERTO: "9090"
+      EQUIPO: ${EQUIPO:-referencia}
+    depends_on: [servidor]
+    networks: [sd_net]
+
+  rabbitmq:
+    image: rabbitmq:4-management
+    container_name: sd_rabbitmq
+    hostname: rabbitmq        # el nodo se llama rabbit@rabbitmq y encuentra sus datos al reiniciar
+    ports:
+      - "15672:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 10s
+      retries: 12
+    networks: [sd_net]
+
+  procesador:
+    build:
+      context: .
+      dockerfile: Dockerfile.colas
+    command: python procesador.py
+    environment:
+      AUTO_ACK: ${AUTO_ACK:-0}
+      DEMORA: ${DEMORA:-3}
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks: [sd_net]
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.colas
+    command: python worker.py
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks: [sd_net]
+
+  publicador:
+    build:
+      context: .
+      dockerfile: Dockerfile.colas
+    entrypoint: ["python", "publicador.py"]
+    profiles: [herramientas]
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks: [sd_net]
+
+  master:
+    build:
+      context: .
+      dockerfile: Dockerfile.colas
+    entrypoint: ["python", "master.py"]
+    profiles: [herramientas]
+    volumes:
+      - ./mediciones:/app/mediciones
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks: [sd_net]
+
+  graficar:
+    build:
+      context: .
+      dockerfile: Dockerfile.colas
+    entrypoint: ["python", "graficar.py"]
+    profiles: [herramientas]
+    volumes:
+      - ./mediciones:/app/mediciones
+    networks: [sd_net]
+
+  # Semana 14, fragmento_compose.yml de la guía
+  evento:                      # paso 2 y 3, docker compose run --rm evento CLAVE [DATOS]
+    build: {context: ., dockerfile: Dockerfile.colas}
+    entrypoint: ["python", "evento.py"]
+    volumes: ["./:/app"]
+    depends_on:
+      rabbitmq: {condition: service_healthy}
+    profiles: ["herramientas"]
+    networks: [sd_net]
+
+  suscriptor:                  # paso 2 y 3, uno por terminal con docker compose run --rm -e ... suscriptor
+    build: {context: ., dockerfile: Dockerfile.colas}
+    command: ["python", "suscriptor.py"]
+    volumes: ["./:/app"]
+    depends_on:
+      rabbitmq: {condition: service_healthy}
+    profiles: ["herramientas"]
+    networks: [sd_net]
+
+  sensor:                      # paso 4 y 5, docker compose run --rm sensor
+    build: {context: ., dockerfile: Dockerfile.colas}
+    entrypoint: ["python", "sensor.py"]
+    environment:
+      HZ: "${HZ:-20}"
+      DURACION: "${DURACION:-30}"
+    volumes: ["./:/app"]
+    depends_on:
+      rabbitmq: {condition: service_healthy}
+    profiles: ["herramientas"]
+    networks: [sd_net]
+
+  monitor:                     # paso 4 y 5, docker compose up -d monitor
+    build: {context: ., dockerfile: Dockerfile.colas}
+    command: ["python", "monitor.py"]
+    environment:
+      ESCENARIO: "${ESCENARIO:-base}"
+      FRESCURA_MS: "${FRESCURA_MS:-0}"
+    volumes: ["./:/app"]
+    depends_on:
+      rabbitmq: {condition: service_healthy}
+    restart: on-failure
+    networks: [sd_net]
+
+networks:
+  sd_net:
+    name: sd_net
