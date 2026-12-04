@@ -1,0 +1,63 @@
+// Contrato interno del servicio de juegos, Evaluación 5.
+// Es el de la semana 11 (partida.v1) más dos operaciones para la ruta asíncrona.
+//
+// Lo usan
+//   api1, api2  ->  Tabla, Unir, Anotar, EstadoPartida   (ruta síncrona, con deadline)
+//   worker1, 2  ->  AplicarPartida                        (ruta asíncrona, después de la cola)
+//
+// Reglas (las mismas de la semana 11)
+//  1. Lo que viaja es el número de campo, no el nombre. Un número usado no se reutiliza.
+//  2. Lo que modifica estado lleva una clave (id_solicitud o tarea) para reconocer un reintento.
+
+syntax = "proto3";
+
+package juegos.v1;
+
+service Juegos {
+  rpc Tabla (TablaSolicitud) returns (TablaRespuesta);             // solo lectura
+  rpc Unir   (UnirSolicitud)   returns (Jugador);                    // modifica, lleva id_solicitud
+  rpc Anotar (AnotarSolicitud) returns (Jugador);                    // modifica, lleva id_solicitud
+
+  rpc AplicarPartida (PartidaSolicitud) returns (PartidaRespuesta);  // la llama el worker
+  rpc EstadoPartida  (EstadoSolicitud)  returns (PartidaRespuesta);  // la llama la API
+}
+
+message TablaSolicitud {}
+
+message Jugador {
+  string jugador = 1;
+  int32  puntos  = 2;
+}
+
+message TablaRespuesta {
+  repeated Jugador jugadores = 1;
+}
+
+message UnirSolicitud {
+  string id_solicitud = 1;
+  string jugador      = 2;
+}
+
+message AnotarSolicitud {
+  string id_solicitud = 1;
+  string jugador      = 2;
+  int32  puntos       = 3;
+}
+
+// Una partida terminada: todas las jugadas que hubo. La tarea es su id_solicitud.
+message PartidaSolicitud {
+  string tarea            = 1;
+  repeated Jugador jugadas = 2;
+}
+
+message EstadoSolicitud {
+  string tarea = 1;
+}
+
+message PartidaRespuesta {
+  string tarea             = 1;
+  string estado            = 2;   // pendiente | aplicada | rechazada
+  string detalle           = 3;
+  repeated Jugador jugadores = 4; // total de cada jugador después de aplicar
+  bool   repetida          = 5;   // true si esa tarea ya se había aplicado antes
+}
