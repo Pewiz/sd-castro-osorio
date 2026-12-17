@@ -1,0 +1,57 @@
+# Semana 15, demos del jueves 03-12. Lo levanta el docente, no los estudiantes.
+# No hay nada que construir, los tres scripts usan solo la biblioteca estandar.
+#
+#   docker compose up -d banco_a banco_b
+#   docker compose run --rm ver                                  (terminal 2, se deja abierta)
+#   docker compose run --rm coordinador 2pc --monto 100
+#   docker compose run --rm --name sd_coordinador -e PAUSA=30 coordinador 2pc --monto 100
+#   docker kill sd_coordinador                                   (falla provocada)
+#   docker compose run --rm coordinador recuperar
+#   docker compose run --rm -e PAUSA=6 coordinador saga --monto 100
+
+x-base: &base
+  image: python:3.12-slim
+  working_dir: /app
+  volumes: ["./:/app"]
+  networks: [sd_net]
+
+services:
+  banco_a:
+    <<: *base
+    container_name: sd_banco_a
+    command: ["python", "banco.py"]
+    environment:
+      PYTHONUNBUFFERED: "1"
+      NOMBRE: banco_a
+      SALDOS: '{"ana": 1000}'
+
+  banco_b:
+    <<: *base
+    container_name: sd_banco_b
+    command: ["python", "banco.py"]
+    environment:
+      PYTHONUNBUFFERED: "1"
+      NOMBRE: banco_b
+      SALDOS: '{"beto": 500}'
+
+  coordinador:                 # docker compose run --rm coordinador 2pc|saga|recuperar
+    <<: *base
+    entrypoint: ["python", "coordinador.py"]
+    volumes: ["./:/app", "./datos:/datos"]
+    environment:
+      PYTHONUNBUFFERED: "1"
+      PAUSA: "${PAUSA:-0}"
+    depends_on: [banco_a, banco_b]
+    profiles: ["herramientas"]
+
+  ver:                         # docker compose run --rm ver
+    <<: *base
+    command: ["python", "ver.py"]
+    environment:
+      PYTHONUNBUFFERED: "1"
+    depends_on: [banco_a, banco_b]
+    profiles: ["herramientas"]
+
+networks:
+  sd_net:
+    name: sd_net
