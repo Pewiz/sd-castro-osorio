@@ -1,51 +1,85 @@
-# Proyecto integrador, servicio de juegos (tabla de puntajes) con cola de jugadas.
-# Todo en la red sd_net. Solo se publica la consola web de RabbitMQ (15672).
+# Proyecto integrador · servicio de juegos (tabla de puntajes por rondas)
+# Equipo Castro - Osorio · Evaluación 6
 #
-#   nombres     servidor de nombres de Pyro5 (9090)
-#   servidor    daemon Pyro5 con Juegos y Partida, el único nodo con estado (9100)
-#   cliente     contenedor para cliente_pyro.py (consultas y partidas)
-#   rabbitmq    broker, cola durable 'operaciones' (AMQP 5672)
-#   procesador  2 réplicas sin estado, consumen la cola y llaman a Juegos.aplicar
-#   publicador  de un solo uso (run --rm), deja jugadas en la cola
+#   cliente --Pyro5--> lobby (Lobby, Partida por referencia) --Pyro5, objeto a objeto--> juegos (Juegos)
+#                         |                                                                 ^
+#                         +--AMQP, partida por valor--> rabbitmq --AMQP--> worker1, worker2 -+ Pyro5
+#   Todos buscan a todos por nombre en 'nombres'. worker1 y worker2 eligen árbitro (Bully).
+#
+#   Levantar     docker compose up -d --build
+#   Jugar        docker compose exec cliente python cliente.py partida david:3 felipe:5
+#   Mirar        docker compose exec cliente python cliente.py ver
+#   Logs         docker compose logs -f lobby worker1 worker2 juegos
+#   Caer         docker compose kill <servicio>   |  stop  |  pause  |  docker network disconnect sd_net sd_<servicio>
+#   Volver       docker compose start <servicio>  |  unpause  |  docker network connect sd_net sd_<servicio>
+#   Bajar        docker compose down    (con -v borra también la tabla y la cola guardadas)
+#
+# Solo se publica al computador la consola de RabbitMQ (15672, guest/guest).
 name: proyecto
+
+x-base: &base
+  build: .
+  init: true
+  networks: [sd_net]
+  # Cuando un contenedor se cae, su nombre deja de existir y el DNS de Docker
+  # tardaba ~8 s en decir "no existe" (lo reenvía al DNS del anfitrión). El
+  # timeout de Pyro5 no cubre esa espera. Con esto falla en ~1 s.
+  dns_opt: ["timeout:1", "attempts:1"]
+
+x-pyro: &pyro
+  EQUIPO: ${EQUIPO:-castro-osorio}
+  PYRO_NS_HOST: nombres          # dónde está el servidor de nombres
+  PYRO_NS_PORT: "9090"
+  PYRO_PREFER_IP_VERSION: "4"   # solo consulta A al DNS, no A y AAAA (la mitad de espera)
+  REREGISTRO: "5"
+
+x-worker: &worker
+  <<: *pyro
+  RABBIT_HOST: rabbitmq
+  PROCESO: ${PROCESO:-2}
+  DEMORA_ACK: ${DEMORA_ACK:-0}
+  RONDA: ${RONDA:-30}
 
 services:
   nombres:
-    build: .
+    <<: *base
     container_name: sd_nombres
-    command: python -m Pyro5.nameserver -n nombres -p 9090 -x
-    networks: [sd_net]
+    hostname: nombres
+    command: ["python", "-m", "Pyro5.nameserver", "-n", "nombres", "-p", "9090", "-x"]
 
-  servidor:
-    build: .
-    container_name: sd_servidor
-    command: python servidor_pyro.py
+  juegos:
+    <<: *base
+    container_name: sd_juegos
+    hostname: juegos
+    command: ["python", "juegos.py"]
     environment:
-      SERVIDOR_HOST: servidor
-      SERVIDOR_PUERTO: "9100"
-      NOMBRES_HOST: nombres
-      NOMBRES_PUERTO: "9090"
-      EQUIPO: ${EQUIPO:-castro-osorio}
-      MODO: ${MODO:-single}
-      REREGISTRO: ${REREGISTRO:-5}
+      <<: *pyro
+      NOMBRE: juegos
+      PYRO_HOST: juegos            # cómo se anuncia su daemon
+      ARCHIVO: /datos/estado.json
+      BONO: ${BONO:-10}
+    volumes:
+      - datos:/datos               # tabla, rondas, ids aplicados y época sobreviven a la caída
     depends_on: [nombres]
-    networks: [sd_net]
 
-  cliente:
-    build: .
-    container_name: sd_cliente
-    command: sleep infinity
+  lobby:
+    <<: *base
+    container_name: sd_lobby
+    hostname: lobby
+    command: ["python", "lobby.py"]
     environment:
-      NOMBRES_HOST: nombres
-      NOMBRES_PUERTO: "9090"
-      EQUIPO: ${EQUIPO:-castro-osorio}
-    depends_on: [servidor]
-    networks: [sd_net]
+      <<: *pyro
+      NOMBRE: lobby
+      PYRO_HOST: lobby
+      RABBIT_HOST: rabbitmq
+    depends_on: [nombres, juegos]
 
   rabbitmq:
     image: rabbitmq:4-management
     container_name: sd_rabbitmq
-    hostname: rabbitmq        # el nodo se llama rabbit@rabbitmq y encuentra sus datos al reiniciar
+    hostname: rabbitmq             # el nodo se llama rabbit@rabbitmq y encuentra sus datos al volver
+    volumes:
+      - rabbit:/var/lib/rabbitmq   # la cola durable y los mensajes persistentes quedan en disco
     ports:
       - "15672:15672"
     healthcheck:
@@ -55,31 +89,47 @@ services:
       retries: 12
     networks: [sd_net]
 
-  procesador:
-    build: .
-    command: python procesador.py
-    deploy:
-      replicas: 2
+  worker1:
+    <<: *base
+    container_name: sd_worker1
+    hostname: worker1
+    command: ["python", "worker.py"]
     environment:
-      NOMBRES_HOST: nombres
-      NOMBRES_PUERTO: "9090"
-      EQUIPO: ${EQUIPO:-castro-osorio}
-      DEMORA: ${DEMORA:-0}
+      <<: *worker
+      NOMBRE: worker1
+      PYRO_HOST: worker1
+      MI_ID: "1"
     depends_on:
-      rabbitmq:
-        condition: service_healthy
-      servidor:
-        condition: service_started
-    networks: [sd_net]
+      rabbitmq: {condition: service_healthy}
+      juegos: {condition: service_started}
 
-  publicador:
-    build: .
-    entrypoint: ["python", "publicador.py"]
-    profiles: [herramientas]
+  worker2:
+    <<: *base
+    container_name: sd_worker2
+    hostname: worker2
+    command: ["python", "worker.py"]
+    environment:
+      <<: *worker
+      NOMBRE: worker2
+      PYRO_HOST: worker2
+      MI_ID: "2"
     depends_on:
-      rabbitmq:
-        condition: service_healthy
-    networks: [sd_net]
+      rabbitmq: {condition: service_healthy}
+      juegos: {condition: service_started}
+
+  cliente:
+    <<: *base
+    container_name: sd_cliente
+    hostname: cliente
+    command: ["sleep", "infinity"]
+    environment:
+      <<: *pyro
+      NOMBRE: cliente
+    depends_on: [lobby]
+
+volumes:
+  datos:
+  rabbit:
 
 networks:
   sd_net:

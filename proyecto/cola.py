@@ -1,58 +1,64 @@
 """
-Piezas comunes de las colas, proyecto integrador (de la semana 13).
+Piezas comunes de RabbitMQ (semanas 13 y 14, y Evaluación 5). La usan lobby.py y worker.py.
 
-Lo usan publicador.py y procesador.py. Aquí está lo que se repetiría en
-cada script: la conexión al broker con reintentos, el nombre de la cola y
-cómo se publica un mensaje persistente.
+  COLA        'partidas', durable: su definición sobrevive a un reinicio del broker.
+  publicar()  la Partida, al finalizar, deja su resultado en la cola. Mensaje
+              persistente (delivery_mode=2) y con confirmación del broker: si
+              publicar() no lanza excepción, el broker lo tiene guardado.
+  conectar()  el worker se conecta y reintenta mientras el broker no está.
 
 Variables
-  RABBIT_HOST  (rabbitmq)  nombre del servicio del broker en sd_net
-  RABBIT_PORT  (5672)      puerto AMQP
+  RABBIT_HOST  (rabbitmq)   RABBIT_PORT  (5672)
 """
 import json
 import os
-import socket
 import time
 
 import pika
-from pika.exceptions import AMQPConnectionError
+from pika.exceptions import AMQPError
+
+from comun import log
 
 RABBIT_HOST = os.environ.get("RABBIT_HOST", "rabbitmq")
 RABBIT_PORT = int(os.environ.get("RABBIT_PORT", "5672"))
-
-# Nombre de la cola. Con el exchange por defecto ("") la routing key es el
-# nombre de la cola.
-COLA_OPERACIONES = "operaciones"   # jugadas que los procesadores aplican en el servidor
-
-# Identificador corto de la réplica. En Docker el hostname es el id del
-# contenedor, así cada réplica de --scale se distingue en los logs.
-REPLICA = socket.gethostname()[:6]
+COLA = "partidas"
 
 
-def log(msg):
-    print(time.strftime("[%H:%M:%S]"), f"[{REPLICA}]", msg, flush=True)
+def parametros():
+    return pika.ConnectionParameters(RABBIT_HOST, RABBIT_PORT, heartbeat=10,
+                                     connection_attempts=1, socket_timeout=2,
+                                     stack_timeout=3, blocked_connection_timeout=3)
 
 
-def conectar(intentos=30):
-    """Abre conexión y canal con el broker. Reintenta mientras RabbitMQ arranca."""
-    parametros = pika.ConnectionParameters(RABBIT_HOST, RABBIT_PORT)
-    for i in range(1, intentos + 1):
+def declarar(canal):
+    canal.queue_declare(queue=COLA, durable=True)
+
+
+def publicar(datos):
+    """Una conexión corta por publicación (como publicar_pedido de la clínica).
+    Aguanta que el broker se caiga y vuelva entre una partida y otra, y no
+    comparte la conexión entre hilos (pika no es seguro entre hilos)."""
+    conexion = pika.BlockingConnection(parametros())
+    try:
+        canal = conexion.channel()
+        declarar(canal)
+        canal.confirm_delivery()            # el broker confirma cada publicación
+        canal.basic_publish(exchange="", routing_key=COLA, mandatory=True,
+                            body=json.dumps(datos).encode("utf-8"),
+                            properties=pika.BasicProperties(delivery_mode=2,   # persistente
+                                                            content_type="application/json"))
+    finally:
+        conexion.close()
+
+
+def conectar():
+    """Reintenta para siempre: si el broker se cae, el worker espera a que vuelva."""
+    intento = 0
+    while True:
+        intento += 1
         try:
-            conexion = pika.BlockingConnection(parametros)
-            return conexion, conexion.channel()
-        except AMQPConnectionError:
-            log(f"broker no disponible, intento {i}/{intentos}")
+            return pika.BlockingConnection(parametros())
+        except (AMQPError, OSError) as e:    # OSError: el nombre rabbitmq no resuelve (DNS)
+            if intento == 1 or intento % 10 == 0:
+                log(f"broker no disponible ({type(e).__name__}), intento {intento}, reintento cada 2 s")
             time.sleep(2)
-    raise SystemExit("no pude conectarme al broker, ¿está arriba rabbitmq?")
-
-
-def declarar(canal, cola):
-    """Cola durable, sobrevive a un reinicio del broker."""
-    canal.queue_declare(queue=cola, durable=True)
-
-
-def publicar(canal, cola, datos):
-    """Publica un dict como JSON. delivery_mode=2 lo escribe a disco (persistente)."""
-    canal.basic_publish(exchange="", routing_key=cola,
-                        body=json.dumps(datos).encode(),
-                        properties=pika.BasicProperties(delivery_mode=2))

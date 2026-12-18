@@ -1,0 +1,107 @@
+# Laboratorio N°7 · Coordinación entre nodos (semana 16)
+# Parte A (perfil exclusion)  nombres, cliente, coordinador, recurso, worker_1..3
+# Parte B (perfil lider)      nombres, cliente, nodo1..3
+# El perfil activo se elige en .env con COMPOSE_PROFILES.
+name: semana16
+
+x-base: &base
+  build: .
+  init: true
+  env_file: .env
+  networks: [sd_net]
+
+services:
+  nombres:
+    <<: *base
+    container_name: sd_nombres
+    hostname: nombres
+    command: ["python", "-m", "Pyro5.nameserver", "-n", "0.0.0.0", "-p", "9090"]
+
+  cliente:
+    <<: *base
+    container_name: sd_cliente
+    hostname: cliente
+    environment:
+      NODO_HOST: cliente
+    command: ["sleep", "infinity"]
+
+  # ------------------------------------------------------------ Parte A
+  coordinador:
+    <<: *base
+    profiles: [exclusion]
+    container_name: sd_coordinador
+    hostname: coordinador
+    environment:
+      NODO_HOST: coordinador
+    command: ["python", "coordinador.py"]
+
+  recurso:
+    <<: *base
+    profiles: [exclusion]
+    container_name: sd_recurso
+    hostname: recurso
+    environment:
+      NODO_HOST: recurso
+    command: ["python", "recurso.py"]
+
+  worker_1:
+    <<: *base
+    profiles: [exclusion]
+    container_name: sd_worker_1
+    environment:
+      NOMBRE: worker_1
+      CONGELAR_EN: ${CONGELAR_EN:-0}
+    command: ["python", "worker.py"]
+
+  worker_2:
+    <<: *base
+    profiles: [exclusion]
+    container_name: sd_worker_2
+    environment:
+      NOMBRE: worker_2
+      CONGELAR_EN: "0"
+    command: ["python", "worker.py"]
+
+  worker_3:
+    <<: *base
+    profiles: [exclusion]
+    container_name: sd_worker_3
+    environment:
+      NOMBRE: worker_3
+      CONGELAR_EN: "0"
+    command: ["python", "worker.py"]
+
+  # ------------------------------------------------------------ Parte B
+  nodo1:
+    <<: *base
+    profiles: [lider]
+    container_name: sd_nodo1
+    hostname: nodo1
+    environment:
+      NODO_HOST: nodo1
+      MI_ID: "1"
+    command: ["python", "nodo_bully.py"]
+
+  nodo2:
+    <<: *base
+    profiles: [lider]
+    container_name: sd_nodo2
+    hostname: nodo2
+    environment:
+      NODO_HOST: nodo2
+      MI_ID: "2"
+    command: ["python", "nodo_bully.py"]
+
+  nodo3:
+    <<: *base
+    profiles: [lider]
+    container_name: sd_nodo3
+    hostname: nodo3
+    environment:
+      NODO_HOST: nodo3
+      MI_ID: "3"
+    command: ["python", "nodo_bully.py"]
+
+networks:
+  sd_net:
+    name: sd_net
